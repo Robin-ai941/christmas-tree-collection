@@ -2,6 +2,12 @@
 
 收录三套可独立运行的圣诞树网页：WorkBuddy 粒子圣诞树、金色星海、粉色圣诞树。此仓库为独立合集，与之前的 `christmas-tree` 仓库分开保存。
 
+## 在线观看
+
+启用 GitHub Pages 后，可通过 [圣诞星光首页](https://robin-ai941.github.io/christmas-tree-collection/) 选择并播放三个动画。
+
+发布源设为 `Deploy from a branch`，选择 `main` 分支、`/(root)` 目录并保存。仓库根目录的 `index.html` 是三个动画的入口，`.nojekyll` 用于直接发布这些静态文件。
+
 ## 三个版本
 
 | 版本 | 打开文件 | 特点 |
