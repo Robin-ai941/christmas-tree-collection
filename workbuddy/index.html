@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>粒子圣诞树 · 螺旋生成</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  #stage{display:block;max-width:100vw;max-height:100vh;aspect-ratio:16/9}
+  #ui{position:fixed;top:14px;right:16px;display:flex;gap:8px;z-index:10;font-family:system-ui,"Microsoft YaHei",sans-serif}
+  #ui button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:7px 12px;font-size:13px;cursor:pointer;backdrop-filter:blur(6px)}
+  #ui button:hover{background:rgba(255,255,255,.22)}
+  #hint{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,.45);font:12px system-ui,"Microsoft YaHei",sans-serif;z-index:10;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="ui">
+  <button id="btnReplay">重播</button>
+  <button id="btnPause">暂停</button>
+  <button id="btnTheme">配色：冰蓝</button>
+  <button id="btnSave">保存图片</button>
+</div>
+<div id="hint">空格 暂停 · R 重播 · S 保存图片</div>
+<script>
+/* =========================================================
+   粒子圣诞树 · 螺旋生成
+   螺旋算法来自 FuBingKang/Threejs-ChristmasTree (MIT)
+   核心：spiralAngle = heightRatio * PI * 20
+   改为纯 Canvas 2D，零依赖，双击即开
+   ========================================================= */
+
+const CONFIG = {
+  width: 1280,
+  height: 720,
+  spiralCount: 5200,      // 外层螺旋粒子
+  coneCount: 2000,        // 内部锥形粒子
+  snowCount: 420,         // 飘雪
+  groundCount: 700,       // 地面金色光环
+  treeHeight: 4.6,        // 拉高
+  treeWidth: 1.15,        // 收窄 → 瘦长锥形，接近真树比例
+  spiralTurns: 20,        // PI 的倍数 → 20π = 10 圈
+  rotationSpeed: 0.0026,
+  duration: 16.0,
+  theme: 'ice',           // 'ice'(蓝) | 'pink'(粉) | 'gold'(金)
+  // 文案（改这里）
+  title: 'Merry Christmas',
+  wishes: [
+    '致亲爱的你', '圣诞快乐',
+    '愿这个冬天，暖阳与你同在',
+    '雪落无声',
+    '星河灿烂，有可爱的人',
+    '还有更好的未来'
+  ]
+};
+
+// 字体方案：改 FONT_SET 即可切换（或直接改下面某一行）
+const FONTS = {
+  elegant: { // 优雅衬线 + 纤细中文（默认）
+    title: 'italic 48px Georgia, "Times New Roman", serif',
+    main:  '24px "DengXian Light", "DengXian", "Microsoft YaHei Light", sans-serif',
+    sub:   '20px "DengXian Light", "DengXian", "Microsoft YaHei Light", sans-serif'
+  },
+  script: { // 花体英文 + 等线 Light（纤细中文）
+    title: '46px "Monotype Corsiva", "Brush Script MT", cursive',
+    main:  '24px "DengXian Light", "DengXian", "Microsoft YaHei Light", sans-serif',
+    sub:   '20px "DengXian Light", "DengXian", "Microsoft YaHei Light", sans-serif'
+  },
+  modern: { // 现代无衬线
+    title: '46px "Corbel Light", "Candara Light", Calibri, sans-serif',
+    main:  '24px "Microsoft YaHei Light", sans-serif',
+    sub:   '20px "Microsoft YaHei Light", sans-serif'
+  },
+  hand: { // 花体英文 + 华文行楷（手写毛笔风）
+    title: '46px "Monotype Corsiva", "Brush Script MT", cursive',
+    main:  '26px "STXingkai", "KaiTi", cursive',
+    sub:   '22px "STXingkai", "KaiTi", cursive'
+  },
+  round: { // 花体英文 + 幼圆（圆润可爱）
+    title: '46px "Monotype Corsiva", "Brush Script MT", cursive',
+    main:  '24px "YouYuan", "Microsoft YaHei", sans-serif',
+    sub:   '20px "YouYuan", "Microsoft YaHei", sans-serif'
+  }
+};
+const FONT_SET = 'hand';
+
+// 顺序即切换顺序：蓝 → 粉 → 金
+const THEMES = {
+  ice:  { spiral:[[200,235,255],[150,205,250],[170,180,250]], core:[190,220,255], ground:[150,200,255], snow:[225,245,255], star:[210,240,255], heart:[180,215,255], band:[205,235,255], text:[232,246,255] },
+  pink: { spiral:[[255,205,240],[255,165,220],[200,140,210]], core:[255,170,215], ground:[255,195,115], snow:[255,232,195], star:[255,235,170], heart:[255,170,205], band:[255,210,240], text:[255,235,248] },
+  gold: { spiral:[[255,235,180],[255,205,120],[230,170,90]],  core:[255,215,140], ground:[255,190,100], snow:[255,240,210], star:[255,245,190], heart:[255,205,150], band:[255,225,160], text:[255,243,220] }
+};
+
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+// 按设备像素比渲染，文字和粒子才不会因拉伸发糊
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+canvas.width = CONFIG.width * DPR;
+canvas.height = CONFIG.height * DPR;
+ctx.scale(DPR, DPR);
+const CX = CONFIG.width / 2, CY = 400;
+const FOCAL = 900;
+const CAM_Z = 8;
+
+// ?t=13 可从指定秒数开始（方便定格截图）；?paused=1 定格
+const _params = new URLSearchParams(location.search);
+let particles = null, sprites = null;
+let elapsed = parseFloat(_params.get('t') || '0') || 0;
+// 独立动画时钟：阶段进度 elapsed 停在终点后，闪烁/飘雪/光带继续动
+let animClock = elapsed;
+let last = performance.now();
+let paused = _params.get('paused') === '1';
+let yaw = 0;
+// 测试/定格用：?theme=gold&tween=0.5 可定格在换色中间帧
+const _themeOverride = _params.get('theme');
+const _tweenOverride = _params.get('tween');
+
+// 换色过渡：不重建粒子，只做两套贴图交叉淡化
+let spritesFrom = null, spritesTo = null;
+let themeFromName = 'ice';    // 过渡起始主题名（文字渐变用）
+let tweenStart = -1;          // 过渡起始时刻，<0 表示无过渡
+const TWEEN_DUR = 1.4;        // 秒
+let tweenT = 1;               // 0→1
+
+// 扫描进度：右上方先变，左下方后变（按屏幕归一化坐标）
+function scanProgress(x, y) {
+  const nx = x / CONFIG.width, ny = y / CONFIG.height;
+  const d = Math.max(0, Math.min(1, (nx + (1 - ny)) / 2)); // 右上≈1 左下≈0
+  return smooth(0, 1, d);
+}
+
+/* ---------- 工具 ---------- */
+function smooth(a, b, x) {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+function rand(a, b) { return a + Math.random() * (b - a); }
+// 清晰小亮点：实心核 + 极细边缘，不叠成糊光团
+function glowSprite(rgb, size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const r0 = size / 2;
+  const grd = g.createRadialGradient(r0, r0, 0, r0, r0, r0);
+  const [r, gg, b] = rgb;
+  grd.addColorStop(0,    `rgba(${r},${gg},${b},1)`);
+  grd.addColorStop(0.30, `rgba(${r},${gg},${b},1)`);   // 实心核
+  grd.addColorStop(0.42, `rgba(${r},${gg},${b},.55)`); // 细边快速衰减
+  grd.addColorStop(0.55, `rgba(${r},${gg},${b},0)`);
+  grd.addColorStop(1,    `rgba(${r},${gg},${b},0)`);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+function mixColor(a, b, t) {
+  return a.map((v, i) => Math.round(v + (b[i] - v) * t));
+}
+function buildSprites(themeName) {
+  const th = THEMES[themeName];
+  const s = {};
+  s.spiral = th.spiral.map(c => glowSprite(c, 64));
+  s.core = glowSprite(th.core, 64);
+  s.ground = glowSprite(th.ground, 64);
+  s.snow = glowSprite(th.snow, 48);
+  s.star = glowSprite(th.star, 64);
+  s.heart = glowSprite(th.heart, 64);
+  s.band = glowSprite(th.band, 64);
+  // 正文字：主题色调和一点白，既跟树同步又保持清晰
+  s.text = glowSprite(th.text, 48);
+  s.comet = glowSprite([255, 230, 245], 96);
+  return s;
+}
+
+/* ---------- 3D 投影（绕 Y 轴旋转 + 透视） ---------- */
+function project(x, y, z) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const rx = x * c - z * s;
+  const rz = x * s + z * c;
+  const depth = CAM_Z - rz;
+  const f = FOCAL / depth;
+  return { x: CX + rx * f, y: CY - (y - 2.0) * f, f, depth };
+}
+
+/* ---------- 生成粒子（螺旋算法照搬） ---------- */
+function buildParticles() {
+  const P = { spiral: [], cone: [], snow: [], ground: [], star: [], heart: [], text: [] };
+  const { spiralCount: NS, coneCount: NC, snowCount: NSW, groundCount: NG,
+          treeHeight: TH, treeWidth: TW, spiralTurns: TURNS } = CONFIG;
+
+  // 外层螺旋：70% 粒子，20π 螺旋，半径随高度线性收缩
+  for (let i = 0; i < NS; i++) {
+    const hr = i / NS;                                  // 0=底 1=顶
+    const angle = hr * Math.PI * TURNS + rand(0, Math.PI * 0.5);
+    // 顶部留一点半径，避免所有粒子挤在中心一点糊成一坨
+    const baseRadius = (1 - hr) * TW + 0.06;
+    const radiusOffset = Math.random() * baseRadius * 0.3;
+    const radius = baseRadius * (0.8 + Math.random() * 0.4) + radiusOffset;
+    P.spiral.push({
+      x: Math.cos(angle) * radius,
+      y: hr * TH,
+      z: Math.sin(angle) * radius,
+      hr,
+      phase: Math.random() * 6.28,
+      tone: Math.floor(Math.random() * 3),
+      size: rand(1.4, 3.0),
+      appear: 2.0 + (1 - hr) * 2.6                     // 从顶往下点亮
+    });
+  }
+
+  // 内部锥形：30% 粒子
+  for (let i = 0; i < NC; i++) {
+    const hr = Math.random();
+    const maxRadius = TW * 0.6;
+    const radius = (1 - hr) * maxRadius * (0.8 + Math.random() * 0.4);
+    const angle = Math.random() * Math.PI * 2;
+    P.cone.push({
+      x: Math.cos(angle) * radius,
+      y: hr * TH,
+      z: Math.sin(angle) * radius,
+      hr,
+      phase: Math.random() * 6.28,
+      size: rand(1.2, 2.6),
+      appear: 4.6 + hr * 2.2                            // 从底往上填充
+    });
+  }
+
+  // 飘雪
+  for (let i = 0; i < NSW; i++) {
+    P.snow.push({
+      x: rand(-7, 7), y: rand(0, 9), z: rand(-5, 5),
+      speed: rand(0.35, 1.1), sway: rand(0, 6.28),
+      size: rand(1.4, 3.6), alpha: rand(0.25, 0.8)
+    });
+  }
+
+  // 地面金色光环（椭圆环）
+  for (let i = 0; i < NG; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = 0.45 + 0.55 * Math.pow(Math.random(), 0.7);
+    P.ground.push({
+      x: Math.cos(a) * rad * 2.6,
+      y: -0.05 + rand(-0.06, 0.06),
+      z: Math.sin(a) * rad * 1.3,
+      alpha: Math.max(0.06, 1.2 - rad) * rand(0.25, 0.7),
+      size: rand(1.6, 3.6)
+    });
+  }
+
+  // 文字粒子：离屏渲染文字后采样成点，随树一起汇聚成形
+  const off = document.createElement('canvas');
+  off.width = CONFIG.width; off.height = CONFIG.height;
+  const og = off.getContext('2d');
+  const F = FONTS[FONT_SET];
+  og.fillStyle = '#fff';
+  og.font = F.title;
+  og.fillText(CONFIG.title, 884, 232);
+  og.font = F.main;
+  og.fillText(CONFIG.wishes[0], 912, 290);
+  og.fillText(CONFIG.wishes[1], 912, 328);
+  og.font = F.sub;
+  CONFIG.wishes.slice(2).forEach((line, i) => og.fillText(line, 912, 378 + i * 32));
+  const img = og.getImageData(0, 0, CONFIG.width, CONFIG.height).data;
+  for (let y = 190; y < 560; y += 2) {
+    for (let x = 860; x < 1270; x += 2) {
+      if (img[(y * CONFIG.width + x) * 4 + 3] < 100) continue;
+      // 完全随机：任意角度、任意距离，无方向规律
+      const ang = Math.random() * Math.PI * 2;
+      const dist = rand(180, 780);
+      const sx = x + Math.cos(ang) * dist;
+      const sy = y + Math.sin(ang) * dist;
+      P.text.push({
+        tx: x, ty: y,
+        sx, sy,
+        phase: Math.random() * 6.28,
+        size: rand(3.6, 5.4),
+        title: y < 252,                    // 标题用 band 色，正文用 text 色
+        delay: (x - 860) / 410 * 0.9 + Math.random() * 0.25  // 从右往左依次到位
+      });
+    }
+  }
+
+  // 顶部星星 / 爱心粒子（2D 形状，投影到树顶）
+  const starPts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const r = i % 2 === 0 ? 22 : 9;
+    starPts.push([r * Math.cos(a), r * Math.sin(a)]);
+  }
+  for (let i = 0; i < 520; i++) {
+    const seg = Math.floor(Math.random() * 10);
+    const f = Math.random();
+    const p0 = starPts[seg], p1 = starPts[(seg + 1) % 10];
+    P.star.push({
+      x: p0[0] * (1 - f) + p1[0] * f + rand(-1.5, 1.5),
+      y: p0[1] * (1 - f) + p1[1] * f + rand(-1.5, 1.5),
+      size: rand(1.8, 3.4)
+    });
+  }
+  for (let i = 0; i < 620; i++) {
+    const t = Math.random() * Math.PI * 2;
+    const hx = 16 * Math.pow(Math.sin(t), 3);
+    const hy = -(13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+    P.heart.push({ x: hx * 1.25 + rand(-1, 1), y: hy * 1.25 + rand(-1, 1), size: rand(1.8, 3.6) });
+  }
+  return P;
+}
+
+/* ---------- 绘制 ---------- */
+// 单个点的换色：按屏幕位置扫描，边界带内双色交叉淡化
+function drawDot(sA, sB, sx, sy, size, alpha) {
+  if (tweenT >= 1 || !sB) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sB || sA, sx - size/2, sy - size/2, size, size);
+    return;
+  }
+  const L = 1 - tweenT;                            // 扫描线：右上→左下
+  const d = scanProgress(sx, sy);
+  const blend = smooth(L - 0.16, L + 0.16, d);
+  if (blend <= 0.001) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sA, sx - size/2, sy - size/2, size, size);
+  } else if (blend >= 0.999) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sB, sx - size/2, sy - size/2, size, size);
+  } else {
+    ctx.globalAlpha = alpha * (1 - blend);
+    ctx.drawImage(sA, sx - size/2, sy - size/2, size, size);
+    ctx.globalAlpha = alpha * blend;
+    ctx.drawImage(sB, sx - size/2, sy - size/2, size, size);
+  }
+}
+
+function drawParticles(list, spriteA, spriteB, fn) {
+  for (const p of list) {
+    const a = fn(p);
+    if (a <= 0.01) continue;
+    const pr = project(p.x, p.y, p.z);
+    if (pr.depth <= 0.1) continue;
+    const twinkle = 0.75 + 0.25 * Math.sin(animClock * 3 + (p.phase || 0));
+    const size = p.size * pr.f * 0.032;
+    drawDot(spriteA, spriteB, pr.x, pr.y, size, a * twinkle * 0.72);
+  }
+}
+
+function drawComet() {
+  if (elapsed < 0.4 || elapsed > 4.6) return;
+  const t = Math.min(1, (elapsed - 0.4) / 3.4);
+  const fade = 1 - smooth(3.8, 4.6, elapsed);
+  const N = 90;
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < N; i++) {
+    const hr = Math.max(0, t - i * 0.004);
+    const angle = hr * Math.PI * CONFIG.spiralTurns;
+    const r = (1 - hr) * CONFIG.treeWidth;
+    const pr = project(Math.cos(angle) * r, hr * CONFIG.treeHeight, Math.sin(angle) * r);
+    const a = (1 - i / N) * fade * 0.9;
+    const sz = (i === 0 ? 26 : 7 * (1 - i / N));
+    ctx.globalAlpha = a;
+    ctx.drawImage(sprites.comet, pr.x - sz/2, pr.y - sz/2, sz, sz);
+  }
+}
+
+function drawShape(list, spriteA, spriteB, ox, oy, alpha) {
+  if (alpha <= 0.01) return;
+  for (const p of list) {
+    const sz = p.size;
+    drawDot(spriteA, spriteB, ox + p.x, oy + p.y, sz, alpha);
+  }
+}
+
+function drawTexts() {
+  // 字与树同一条时间轴：2.0s 同时起飞，8.0s 同时汇聚成形
+  const t0 = 2.0, t1 = 8.0;
+  const prog = smooth(t0, t1, elapsed);
+  if (prog <= 0) return;
+  for (const p of particles.text) {
+    // 与树同步为主，仅用极小错峰避免整齐划一
+    const k = smooth(t0, t1, elapsed - p.delay * 0.35);
+    if (k <= 0.01) continue;
+    const x = p.sx + (p.tx - p.sx) * k;
+    const y = p.sy + (p.ty - p.sy) * k;
+    const twinkle = 0.82 + 0.18 * Math.sin(animClock * 2 + p.phase);
+    // 到位后粒子淡出，实心字接力（与树同时完成）
+    const fade = 1 - smooth(7.2, 8.6, elapsed);
+    // 飞行途中放大加亮，让"飞出来"看得见；到位后收回正常尺寸
+    const flying = 1 - k;
+    const sz = p.size * (1 + flying * 1.8);
+    const a = Math.min(1, prog * (0.65 + 0.35 * twinkle) * (1 + flying * 0.8)) * fade;
+    const sA = p.title ? spritesFrom.band : spritesFrom.text;
+    const sB = p.title ? spritesTo.band : spritesTo.text;
+    drawDot(sA, sB, x, y, sz, a);
+  }
+
+  // 与树同时完成：实心字在 8s 到位，保证清晰
+  const solidA = smooth(7.2, 8.6, elapsed);
+  if (solidA > 0) {
+    const thFrom = THEMES[themeFromName] || THEMES[CONFIG.theme];
+    const thTo = THEMES[CONFIG.theme];
+    const mix = (from, to) => from.map((v, i) => Math.round(v + (to[i] - v) * tweenT));
+    const F = FONTS[FONT_SET];
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = solidA;
+    ctx.shadowColor = 'rgba(0,0,0,.85)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetX = 1; ctx.shadowOffsetY = 1;
+    ctx.font = F.title;
+    ctx.fillStyle = `rgb(${mix(thFrom.band, thTo.band).join(',')})`;
+    ctx.fillText(CONFIG.title, 884, 232);
+    ctx.font = F.main;
+    ctx.fillStyle = `rgb(${mix(thFrom.text || thFrom.band, thTo.text || thTo.band).join(',')})`;
+    ctx.fillText(CONFIG.wishes[0], 912, 290);
+    ctx.fillText(CONFIG.wishes[1], 912, 328);
+    ctx.font = F.sub;
+    CONFIG.wishes.slice(2).forEach((line, i) => ctx.fillText(line, 912, 378 + i * 32));
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
+    ctx.globalCompositeOperation = 'lighter';
+  }
+}
+
+function render() {
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+
+  ctx.globalCompositeOperation = 'lighter';
+
+  // 地面光环
+  const ga = smooth(4.6, 7.4, elapsed);
+  if (ga > 0) drawParticles(particles.ground, spritesFrom.ground, spritesTo.ground, p => p.alpha * ga);
+
+  // 螺旋粒子（呼吸闪烁）
+  for (const p of particles.spiral) {
+    if (elapsed < p.appear) continue;
+    const pr = project(p.x, p.y, p.z);
+    if (pr.depth <= 0.1) continue;
+    const twinkle = 0.68 + 0.32 * Math.sin(animClock * 2.3 + p.phase);
+    // 树尖粒子挤在一点会糊成一坨，越靠顶部越淡越小
+    const tipFade = 1 - smooth(0.62, 1.0, p.hr) * 0.88;
+    const size = p.size * pr.f * 0.032 * (1 - smooth(0.78, 1.0, p.hr) * 0.45);
+    drawDot(spritesFrom.spiral[p.tone], spritesTo.spiral[p.tone], pr.x, pr.y, size, twinkle * 0.95 * tipFade);
+  }
+
+  // 内部锥形粒子
+  drawParticles(particles.cone, spritesFrom.core, spritesTo.core, p => {
+    if (elapsed < p.appear) return 0;
+    return 0.72 * (1 - smooth(0.62, 1.0, p.hr) * 0.88);
+  });
+
+  // 螺旋亮带（树成形后，整体缓慢旋转的粉带）
+  const bandA = smooth(6.0, 8.0, elapsed);
+  if (bandA > 0) {
+    const N = 1000;
+    for (let i = 0; i < N; i++) {
+      const hr = i / N;
+      const angle = hr * Math.PI * CONFIG.spiralTurns + animClock * 0.42;
+      const r = (1 - hr) * CONFIG.treeWidth * (0.92 + 0.06 * Math.sin(animClock * 1.7 + hr * 20));
+      const pr = project(Math.cos(angle) * r, hr * CONFIG.treeHeight, Math.sin(angle) * r);
+      const a = bandA * (0.16 + 0.11 * Math.sin(animClock * 1.7 + hr * 12)) * (1 - smooth(0.62, 1.0, hr) * 0.88);
+      const sz = 3 * pr.f * 0.032 * (1 - smooth(0.8, 1.0, hr) * 0.5);
+      drawDot(spritesFrom.band, spritesTo.band, pr.x, pr.y, sz, Math.max(0, a * 1.6));
+    }
+  }
+
+  // 彗星螺旋绘制
+  drawComet();
+
+  // 顶部星星 / 爱心
+  const top = project(0, CONFIG.treeHeight + 0.12, 0);
+  const starA = smooth(6.2, 7.2, elapsed) * (1 - smooth(11.4, 12.4, elapsed));
+  drawShape(particles.star, spritesFrom.star, spritesTo.star, top.x, top.y - 18, starA * 0.85);
+  const heartA = smooth(11.6, 12.8, elapsed);
+  drawShape(particles.heart, spritesFrom.heart, spritesTo.heart, top.x, top.y - 18, heartA * 0.8);
+
+  // 飘雪
+  if (elapsed > 1.0) {
+    const sa = smooth(1.0, 5.0, elapsed);
+    for (const p of particles.snow) {
+      const y = (p.y + animClock * p.speed) % 9.5;
+      const x = p.x + Math.sin(animClock * 0.8 + p.sway) * 0.25;
+      const pr = project(x, y, p.z);
+      const sz = p.size * pr.f * 0.03;
+      drawDot(spritesFrom.snow, spritesTo.snow, pr.x, pr.y, sz, sa * p.alpha * 0.7);
+    }
+  }
+
+  drawTexts();
+}
+
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (!paused) {
+    animClock += dt;
+    // 阶段进度停在终点，不自动重播；树继续转，闪烁/飘雪/光带继续动
+    if (elapsed < CONFIG.duration) elapsed = Math.min(CONFIG.duration, elapsed + dt);
+    yaw += CONFIG.rotationSpeed * dt * 60;
+  }
+  // 换色过渡独立于暂停，保证扫过动画连续
+  if (tweenStart >= 0) {
+    tweenT = Math.min(1, (now - tweenStart) / (TWEEN_DUR * 1000));
+    if (tweenT >= 1) tweenStart = -1;
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* ---------- 控制 ---------- */
+function rebuild() {
+  spritesTo = buildSprites(CONFIG.theme);
+  spritesFrom = spritesTo;
+  sprites = spritesTo;
+  themeFromName = CONFIG.theme;
+  tweenStart = -1; tweenT = 1;
+  particles = buildParticles();
+}
+function replay() { elapsed = 0; animClock = 0; yaw = 0; paused = false; document.getElementById('btnPause').textContent = '暂停'; }
+function togglePause() {
+  paused = !paused;
+  document.getElementById('btnPause').textContent = paused ? '继续' : '暂停';
+}
+function switchTheme() {
+  const keys = Object.keys(THEMES);
+  const i = keys.indexOf(CONFIG.theme);
+  const next = keys[(i + 1) % keys.length];
+  if (next === CONFIG.theme) return;
+  // 关键：只换贴图，不重建粒子 → 树继续转、位置不跳
+  themeFromName = CONFIG.theme;
+  spritesFrom = spritesTo;
+  spritesTo = buildSprites(next);
+  sprites = spritesTo;
+  CONFIG.theme = next;
+  tweenStart = performance.now();
+  tweenT = 0;
+  document.getElementById('btnTheme').textContent = '配色：' + ({pink:'粉紫',gold:'金色',ice:'冰蓝'}[next]);
+}
+function saveImage() {
+  const a = document.createElement('a');
+  a.download = `christmas-${CONFIG.theme}-${Date.now()}.png`;
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+}
+document.getElementById('btnReplay').onclick = replay;
+document.getElementById('btnPause').onclick = togglePause;
+document.getElementById('btnTheme').onclick = switchTheme;
+document.getElementById('btnSave').onclick = saveImage;
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  if (e.key.toLowerCase() === 'r') replay();
+  if (e.key.toLowerCase() === 's') saveImage();
+});
+
+rebuild();
+if (_themeOverride && THEMES[_themeOverride] && _themeOverride !== CONFIG.theme) {
+  themeFromName = CONFIG.theme;
+  spritesFrom = spritesTo;
+  spritesTo = buildSprites(_themeOverride);
+  sprites = spritesTo;
+  CONFIG.theme = _themeOverride;
+  if (_tweenOverride !== null) { tweenT = Math.max(0, Math.min(1, parseFloat(_tweenOverride) || 0)); tweenStart = -1; }
+  else { tweenT = 0; tweenStart = performance.now(); }
+  document.getElementById('btnTheme').textContent = '配色：' + ({pink:'粉紫',gold:'金色',ice:'冰蓝'}[_themeOverride]);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
